@@ -1,29 +1,21 @@
 from io import BytesIO
 
 import soundfile as sf
-import torch
-from transformers import AutoTokenizer, VitsModel
+from sanotts import Synthesizer
 
 
-MODEL_NAME = "facebook/mms-tts-hin"
+VOICE = "ne-nano"
 
 
 class TTSService:
     def __init__(self):
-        self.device = torch.device(
-            "cuda" if torch.cuda.is_available() else "cpu"
-        )
-        self.tokenizer = None
-        self.model = None
+        self.synthesizer = None
 
     def _load_model(self):
-        if self.model is not None:
+        if self.synthesizer is not None:
             return
 
-        self.tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-        self.model = VitsModel.from_pretrained(MODEL_NAME)
-        self.model.to(self.device)
-        self.model.eval()
+        self.synthesizer = Synthesizer(voice=VOICE)
 
     def synthesize(self, text: str) -> bytes:
         text = text.strip()
@@ -32,19 +24,13 @@ class TTSService:
 
         self._load_model()
 
-        inputs = self.tokenizer(text, return_tensors="pt")
-        inputs = inputs.to(self.device)
-
-        with torch.inference_mode():
-            waveform = self.model(**inputs).waveform
-
-        audio = waveform.squeeze(0).cpu().numpy()
+        result = self.synthesizer.synthesize(text)
 
         buffer = BytesIO()
         sf.write(
             buffer,
-            audio,
-            self.model.config.sampling_rate,
+            result.audio,
+            result.sample_rate,
             format="WAV",
             subtype="PCM_16",
         )
