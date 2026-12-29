@@ -1,50 +1,66 @@
-# app/services/conversation_log_service.py
-import sqlite3
-import time
+import json
+
+import redis
+
 from app.core.logging_config import get_logger
+from app.core.settings import settings
 
 logger = get_logger(__name__)
 
+
 class ConversationLogService:
-    def __init__(self, db_path: str = "shruti_conversations.db"):
-        # Same file as the LangGraph checkpointer, different table —
-        # SQLite handles multiple tables in one file fine, and this
-        # keeps you down to one file to manage/gitignore.
-        self.conn = sqlite3.connect(db_path, check_same_thread=False)
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS conversation_messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                thread_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                route TEXT,
-                created_at REAL NOT NULL
+    HISTORY_TTL_SECONDS = 24 * 60 * 60
+    THREAD_INDEX = "shruti:conversation_threads"
+
+    def __init__(self):
+        self.redis = redis.from_url(settings.redis_url, decode_responses=True)
+
+    def _history_key(self, thread_id: str) -> str:
+        return f"shruti:conversation:{thread_id}"
+
+    def log_message(
+        self,
+        thread_id: str,
+        role: str,
+        content: str,
+        route: str | None = None,
+        citations: list[dict] | None = None,
+    ) -> None:
+        history = self.get_thread_messages(thread_id)
+        turn = {"role": role, "content": content, "route": route}
+        if citations:
+            turn["citations"] = citations
+        history.append(turn)
+        self.redis.set(
+            self._history_key(thread_id),
+            json.dumps(history),
+            ex=self.HISTORY_TTL_SECONDS,
+        )
+        if role == "user":
+            updated_at = self.redis.time()[0]
+            self.redis.zadd(self.THREAD_INDEX, {thread_id: updated_at})
+
+    def list_threads(self) -> list[dict]:
+        threads = []
+        for thread_id in self.redis.zrevrange(self.THREAD_INDEX, 0, -1):
+            history = self.get_thread_messages(thread_id)
+            if not history:
+                self.redis.zrem(self.THREAD_INDEX, thread_id)
+                continue
+            title = next(
+                (turn["content"] for turn in history if turn["role"] == "user"),
+                "New conversation",
             )
-        """)
-        self.conn.commit()
+            threads.append({
+                "thread_id": thread_id,
+                "title": title[:80],
+                "updated_at": self.redis.zscore(self.THREAD_INDEX, thread_id),
+            })
+        return threads
 
-    def log_message(self, thread_id: str, role: str, content: str, route: str = None):
-        self.conn.execute(
-            "INSERT INTO conversation_messages (thread_id, role, content, route, created_at) VALUES (?, ?, ?, ?, ?)",
-            (thread_id, role, content, route, time.time()),
-        )
-        self.conn.commit()
+    def get_thread_messages(self, thread_id: str) -> list[dict]:
+        raw = self.redis.get(self._history_key(thread_id))
+        return json.loads(raw) if raw else []
 
-    def list_threads(self):
-        cursor = self.conn.execute("""
-            SELECT thread_id, MIN(content) AS title, MIN(created_at) AS created_at
-            FROM conversation_messages
-            WHERE role = 'user'
-            GROUP BY thread_id
-            ORDER BY created_at DESC
-        """)
-        return [{"thread_id": r[0], "title": r[1][:50], "created_at": r[2]} for r in cursor.fetchall()]
-
-    def get_thread_messages(self, thread_id: str):
-        cursor = self.conn.execute(
-            "SELECT role, content, route FROM conversation_messages WHERE thread_id = ? ORDER BY id ASC",
-            (thread_id,),
-        )
-        return [{"role": r[0], "content": r[1], "route": r[2]} for r in cursor.fetchall()]
 
 conversation_log = ConversationLogService()

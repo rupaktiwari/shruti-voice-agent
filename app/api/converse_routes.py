@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.services.orchestrator_service import orchestrator
 from app.services.conversation_log_service import conversation_log
 
@@ -9,16 +9,29 @@ class ConverseRequest(BaseModel):
     transcript: str
     thread_id: str
     mode: str = "smart"
+    document_id: int | None = None
 
 class ConverseResponse(BaseModel):
     answer: str
     route: str
+    citations: list[dict] = Field(default_factory=list)
 
 @converse_router.post("/converse", response_model=ConverseResponse)
 async def converse(request: ConverseRequest):
     conversation_log.log_message(request.thread_id, "user", request.transcript)
-    result = orchestrator.respond(request.transcript, request.thread_id, request.mode)
-    conversation_log.log_message(request.thread_id, "assistant", result["answer"], result["route"])
+    result = orchestrator.respond(
+        request.transcript,
+        request.thread_id,
+        request.mode,
+        request.document_id,
+    )
+    conversation_log.log_message(
+        request.thread_id,
+        "assistant",
+        result["answer"],
+        result["route"],
+        result.get("citations"),
+    )
     return ConverseResponse(**result)
 
 @converse_router.get("/conversations")

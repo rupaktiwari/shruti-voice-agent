@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin:0; background:transparent; text-align:center; font-family:'Mukta',system-ui,sans-serif; color:#EDEBFF; overflow:hidden; }
+  .stage { height:300px; display:flex; align-items:center; justify-content:center; position:relative; }
+  .ring { position:absolute; width:190px; height:190px; border-radius:50%; background:var(--c); opacity:.14; transform:scale(var(--s,1.18)); transition:transform .08s linear, background .4s; }
+  .ring.two { opacity:.07; transform:scale(calc(var(--s,1.18) * 1.22)); }
+  button { position:relative; width:180px; height:180px; border-radius:50%; border:0; cursor:pointer; color:#fff;
+    background:var(--c); box-shadow:0 0 60px var(--c), inset 0 -12px 30px rgba(0,0,0,.25); transition:background .4s, box-shadow .4s, transform .15s; }
+  button:hover { transform:scale(1.04); }
+  button:focus-visible { outline:4px solid #fff; outline-offset:6px; }
+  button:disabled { cursor:wait; }
+  #label { font-size:19px; margin-top:4px; }
+  body { --c:#6C5CE7; }
+  body.listening { --c:#FF3D71; }
+  body.busy { --c:#F59E0B; }
+  body.busy .ring { animation:breathe 1s ease-in-out infinite alternate; }
+  @keyframes breathe { to { transform:scale(1.5); } }
+  @media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="ring two"></div><div class="ring"></div>
+  <button id="mic" aria-label="Start or stop recording">
+    <svg width="76" height="76" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+      <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/>
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>
+    </svg>
+  </button>
+</div>
+<div id="label">Tap to speak</div>
+
+<script>
+const mic = document.getElementById("mic");
+const label = document.getElementById("label");
+let recorder, stream, ctx, frame, chunks = [], waitingFor = null;
+
+const send = (type, data) =>
+  window.parent.postMessage({ isStreamlitMessage: true, type, ...data }, "*");
+
+function setState(name, text) {
+  document.body.className = name;
+  document.body.style.removeProperty("--s");
+  label.textContent = text;
+  mic.disabled = name === "busy";
+}
+
+async function start() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    label.textContent = "Please allow microphone access, then tap again";
+    return;
+  }
+  chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = finish;
+  recorder.start();
+  setState("listening", "Listening… tap to stop");
+
+  // make the rings move with your voice
+  ctx = new AudioContext();
+  const analyser = ctx.createAnalyser();
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const data = new Uint8Array(analyser.fftSize);
+  (function pulse() {
+    analyser.getByteTimeDomainData(data);
+    const loud = Math.sqrt(data.reduce((s, v) => s + (v - 128) ** 2, 0) / data.length) / 128;
+    document.body.style.setProperty("--s", 1.1 + Math.min(loud * 3, 0.45));
+    frame = requestAnimationFrame(pulse);
+  })();
+}
+
+async function finish() {
+  cancelAnimationFrame(frame);
+  stream.getTracks().forEach(t => t.stop());
+  setState("busy", "Writing down your words…");
+  try {
+    // convert to 16 kHz mono WAV for the backend
+    const raw = await new Blob(chunks).arrayBuffer();
+    const audio = await ctx.decodeAudioData(raw);
+    const off = new OfflineAudioContext(1, Math.ceil(audio.duration * 16000), 16000);
+    const src = off.createBufferSource();
+    src.buffer = audio;
+    src.connect(off.destination);
+    src.start();
+    const samples = (await off.startRendering()).getChannelData(0);
+    waitingFor = String(Date.now());
+    const reader = new FileReader();
+    reader.onload = () => send("streamlit:setComponentValue", {
+      value: { id: waitingFor, audio: reader.result.split(",")[1] }, dataType: "json"
+    });
+    reader.readAsDataURL(toWav(samples));
+  } catch (e) {
+    setState("", "That didn’t record. Tap to try again");
+  }
+  ctx.close();
+}
+
+function toWav(samples) {
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const text = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF"); view.setUint32(4, 36 + samples.length * 2, true);
+  text(8, "WAVEfmt "); view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true); view.setUint32(28, 32000, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  text(36, "data"); view.setUint32(40, samples.length * 2, true);
+  samples.forEach((v, i) =>
+    view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
+  return new Blob([view], { type: "audio/wav" });
+}
+
+mic.onclick = () => recorder && recorder.state === "recording" ? recorder.stop() : start();
+
+window.addEventListener("message", e => {
+  if (e.data.type !== "streamlit:render") return;
+  if (waitingFor && e.data.args.done === waitingFor) {
+    waitingFor = null;
+    setState("", "Tap to speak");
+  }
+});
+send("streamlit:componentReady", { apiVersion: 1 });
+send("streamlit:setFrameHeight", { height: 340 });
+</script>
+</body>
+</html>

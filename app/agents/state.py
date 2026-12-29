@@ -4,6 +4,6 @@ from typing import TypedDict, Literal, Optional
 class ShrutiState(TypedDict):
     transcript: str
     thread_id: str
-    route: Optional[Literal["rag", "general", "escalate"]]
-    confidence: Optional[float]
+    document_id: Optional[int]
+    route: Optional[Literal["document", "general"]]
     answer: Optional[str]
