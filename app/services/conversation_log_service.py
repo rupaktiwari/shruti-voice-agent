@@ -62,5 +62,19 @@ class ConversationLogService:
         raw = self.redis.get(self._history_key(thread_id))
         return json.loads(raw) if raw else []
 
+    def get_booking_draft(self, thread_id: str) -> dict | None:
+        raw = self.redis.get(f"shruti:booking_draft:{thread_id}")
+        return json.loads(raw) if raw else None
+
+    def set_booking_draft(self, thread_id: str, draft: dict) -> None:
+        self.redis.set(
+            f"shruti:booking_draft:{thread_id}",
+            json.dumps(draft),
+            ex=self.HISTORY_TTL_SECONDS,
+        )
+
+    def clear_booking_draft(self, thread_id: str) -> None:
+        self.redis.delete(f"shruti:booking_draft:{thread_id}")
+
 
 conversation_log = ConversationLogService()

@@ -1,4 +1,15 @@
 services:
+  frontend:
+    build:
+      context: ./frontend-react
+      args:
+        VITE_API_URL: http://localhost:8000
+    ports:
+      - "5173:80"
+    depends_on:
+      app:
+        condition: service_started
+
   app:
     build: .
     env_file:

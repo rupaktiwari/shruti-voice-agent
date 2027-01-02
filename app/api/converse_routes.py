@@ -1,7 +1,9 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 from app.services.orchestrator_service import orchestrator
 from app.services.conversation_log_service import conversation_log
+from app.db.postgres import get_db
 
 converse_router = APIRouter()
 
@@ -17,13 +19,12 @@ class ConverseResponse(BaseModel):
     citations: list[dict] = Field(default_factory=list)
 
 @converse_router.post("/converse", response_model=ConverseResponse)
-async def converse(request: ConverseRequest):
+async def converse(request: ConverseRequest, db: Session = Depends(get_db)):
     conversation_log.log_message(request.thread_id, "user", request.transcript)
     result = orchestrator.respond(
         request.transcript,
         request.thread_id,
-        request.mode,
-        request.document_id,
+        db=db,
     )
     conversation_log.log_message(
         request.thread_id,

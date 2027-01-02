@@ -63,16 +63,30 @@ class RAGService:
             self.client.upsert(collection_name=COLLECTION_NAME, points=points)
 
     def retrieve(self, query: str, document_id: int, k: int = 5) -> list[dict]:
+        return self._retrieve(query, k, document_id=document_id)
+
+    def retrieve_all(self, query: str, k: int = 5) -> list[dict]:
+        return self._retrieve(query, k)
+
+    def _retrieve(
+        self,
+        query: str,
+        k: int,
+        document_id: int | None = None,
+    ) -> list[dict]:
         query_embedding = self.embeddings.embed_query(query)
-        result = self.client.query_points(
-            collection_name=COLLECTION_NAME,
-            query=query_embedding,
-            query_filter=Filter(must=[
+        query_filter = None
+        if document_id is not None:
+            query_filter = Filter(must=[
                 FieldCondition(
                     key="document_id",
                     match=MatchValue(value=document_id),
                 )
-            ]),
+            ])
+        result = self.client.query_points(
+            collection_name=COLLECTION_NAME,
+            query=query_embedding,
+            query_filter=query_filter,
             limit=k,
         )
         citations = []

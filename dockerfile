@@ -18,6 +18,7 @@ RUN uv pip install \
     --index-strategy unsafe-best-match
 
 COPY app/ app/
+COPY knowledge/ knowledge/
 
 # The model must be present in the Docker build context.
 COPY quantized_shruti_model/ quantized_shruti_model/
